@@ -1,0 +1,2173 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WMS Gudang V1 - Cloud Sync</title>
+<script>
+// ===== EXCEL/CSV EXPORT ENGINE (Offline-safe) =====
+// Coba load SheetJS dari CDN, fallback ke CSV jika gagal
+window._xlsxReady = false;
+(function(){
+  var s = document.createElement('script');
+  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+  s.onload = function(){ window._xlsxReady = true; };
+  s.onerror = function(){ window._xlsxReady = false; };
+  document.head.appendChild(s);
+})();
+
+// Fungsi export universal: pakai XLSX jika tersedia, fallback CSV
+function exportToFile(data, filename) {
+  if (window._xlsxReady && window.XLSX) {
+    var ws = XLSX.utils.json_to_sheet(data);
+    // Auto column width
+    var cols = Object.keys(data[0]||{}).map(k=>({wch: Math.max(k.length, 14)}));
+    ws['!cols'] = cols;
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Data');
+    XLSX.writeFile(wb, filename);
+  } else {
+    // Fallback: export sebagai CSV yang bisa dibuka Excel
+    exportCSV(data, filename.replace('.xlsx', '.csv'));
+  }
+}
+
+function exportCSV(data, filename) {
+  if (!data || !data.length) return alert('Tidak ada data!');
+  var headers = Object.keys(data[0]);
+  var rows = [headers.join(';')];
+  data.forEach(function(row){
+    rows.push(headers.map(function(h){
+      var v = row[h] === null || row[h] === undefined ? '' : row[h];
+      v = String(v).replace(/"/g,'""');
+      if (v.includes(';') || v.includes('"') || v.includes('\n')) v = '"'+v+'"';
+      return v;
+    }).join(';'));
+  });
+  var csv = '\uFEFF' + rows.join('\n'); // BOM untuk Excel Indonesia
+  var blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+</script>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --surface2: #222637;
+    --border: #2e3349;
+    --accent: #4f8ef7;
+    --accent2: #38c98a;
+    --warn: #f7a84f;
+    --danger: #f75f5f;
+    --text: #e8eaf6;
+    --muted: #7c82a3;
+    --radius: 10px;
+    --font: 'Segoe UI', system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; min-height: 100vh; }
+
+  /* TOPBAR */
+  .topbar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 54px;
+    position: sticky; top: 0; z-index: 100;
+  }
+  .topbar .logo { font-weight: 700; font-size: 16px; color: var(--accent); letter-spacing: 1px; white-space: nowrap; }
+  .topbar .logo span { color: var(--accent2); }
+  .nav-tabs { display: flex; gap: 2px; overflow-x: auto; flex: 1; }
+  .nav-tabs::-webkit-scrollbar { height: 0; }
+  .nav-tab {
+    padding: 8px 14px; border-radius: 7px; cursor: pointer;
+    color: var(--muted); font-size: 13px; font-weight: 500;
+    white-space: nowrap; transition: all .15s; border: none; background: none;
+  }
+  .nav-tab:hover { background: var(--surface2); color: var(--text); }
+  .nav-tab.active { background: var(--accent); color: #fff; }
+
+  /* PAGES */
+  .page { display: none; padding: 20px; max-width: 1400px; margin: 0 auto; }
+  .page.active { display: block; }
+
+  /* CARDS */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px; margin-bottom: 16px;
+  }
+  .card-title { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .card-title .icon { width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 14px; }
+
+  /* STATS ROW */
+  .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .stat-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 16px;
+  }
+  .stat-card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .stat-card .value { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .stat-card.blue .value { color: var(--accent); }
+  .stat-card.green .value { color: var(--accent2); }
+  .stat-card.warn .value { color: var(--warn); }
+  .stat-card.red .value { color: var(--danger); }
+
+  /* FORMS */
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .form-group { display: flex; flex-direction: column; gap: 5px; }
+  .form-group label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  input, select, textarea {
+    background: var(--surface2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 7px; padding: 8px 10px;
+    font-size: 13px; font-family: var(--font); outline: none; width: 100%;
+    transition: border .15s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  select option { background: var(--surface2); }
+
+  /* BUTTONS */
+  .btn {
+    padding: 8px 16px; border-radius: 7px; border: none; cursor: pointer;
+    font-size: 13px; font-weight: 600; font-family: var(--font);
+    display: inline-flex; align-items: center; gap: 6px; transition: all .15s;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #3b7ae8; }
+  .btn-success { background: var(--accent2); color: #fff; }
+  .btn-success:hover { background: #2db07a; }
+  .btn-warn { background: var(--warn); color: #111; }
+  .btn-warn:hover { background: #e8953a; }
+  .btn-danger { background: var(--danger); color: #fff; }
+  .btn-danger:hover { background: #e04040; }
+  .btn-ghost { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+
+  /* TABLES */
+  .table-wrap { overflow-x: auto; border-radius: var(--radius); border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead th {
+    background: var(--surface2); color: var(--muted); padding: 10px 12px;
+    text-align: left; font-weight: 600; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .4px; white-space: nowrap; border-bottom: 1px solid var(--border);
+  }
+  tbody tr { border-bottom: 1px solid var(--border); transition: background .1s; }
+  tbody tr:last-child { border-bottom: none; }
+  tbody tr:hover { background: var(--surface2); }
+  tbody td { padding: 9px 12px; vertical-align: middle; }
+
+  /* BADGES */
+  .badge {
+    display: inline-block; padding: 3px 8px; border-radius: 20px;
+    font-size: 11px; font-weight: 600;
+  }
+  .badge-green { background: #1a3d2e; color: var(--accent2); }
+  .badge-red { background: #3d1a1a; color: var(--danger); }
+  .badge-warn { background: #3d2e1a; color: var(--warn); }
+  .badge-blue { background: #1a2a3d; color: var(--accent); }
+  .badge-gray { background: var(--surface2); color: var(--muted); }
+
+  /* SEPARATOR */
+  .sep { height: 1px; background: var(--border); margin: 16px 0; }
+
+  /* ITEM ROWS (barang keluar) */
+  .item-rows { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+  .item-row {
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px;
+    display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 1fr 80px 32px;
+    gap: 8px; align-items: end;
+  }
+  .item-row .form-group { margin: 0; }
+  .item-row .remove-btn {
+    width: 32px; height: 32px; border-radius: 6px; border: none;
+    background: #3d1a1a; color: var(--danger); cursor: pointer; font-size: 16px;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* SEARCH BAR */
+  .search-bar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+  .search-bar input { max-width: 280px; }
+
+  /* FILTER ROW */
+  .filter-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px; }
+  .filter-row .form-group { min-width: 160px; }
+
+  /* MODAL */
+  .modal-overlay {
+    display: none; position: fixed; inset: 0;
+    background: rgba(0,0,0,.7); z-index: 200;
+    align-items: center; justify-content: center;
+  }
+  .modal-overlay.open { display: flex; }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 24px; width: 90%; max-width: 560px;
+    max-height: 90vh; overflow-y: auto;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
+  .modal-footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+
+  /* NOTA */
+  .nota-preview {
+    background: #fff; color: #111; border-radius: 8px; padding: 20px;
+    font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.6;
+    white-space: pre-wrap; max-height: 420px; overflow-y: auto;
+  }
+
+
+
+
+  /* LOGIN */
+  .login-overlay {
+    display: flex; position: fixed; inset: 0;
+    background: rgba(10,12,20,.97); z-index: 500;
+    align-items: center; justify-content: center;
+  }
+  .login-box {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 36px 30px; width: 90%; max-width: 380px;
+    text-align: center;
+  }
+  .login-box .logo { font-size: 32px; margin-bottom: 8px; }
+  .login-box h2 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+  .login-box p { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .login-box input { margin-bottom: 10px; }
+  .login-error { color: var(--danger); font-size: 12px; margin-top: 6px; display: none; }
+  .role-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 700;
+  }
+  .role-admin { background: #1a2a3d; color: var(--accent); }
+  .role-anggota { background: #1a3d2e; color: var(--accent2); }
+  .logout-btn {
+    padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border);
+    background: none; color: var(--muted); cursor: pointer; font-size: 11px;
+    font-family: var(--font);
+  }
+  .logout-btn:hover { border-color: var(--danger); color: var(--danger); }
+  /* Sembunyikan elemen admin dari anggota */
+  .admin-only { display: none; }
+  body.is-admin .admin-only { display: inline-flex; }
+  body.is-admin .admin-only-block { display: block; }
+  .admin-only-block { display: none; }
+
+  /* BACKUP RESTORE */
+  .backup-bar {
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    padding: 6px 20px; display: flex; align-items: center; gap: 10px;
+    font-size: 12px; color: var(--muted); flex-wrap: wrap;
+  }
+  .backup-bar .info { flex: 1; }
+  .backup-bar .info span { color: var(--accent2); font-weight: 600; }
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: #1a3d2e; border: 1px solid var(--accent2); color: var(--accent2);
+    padding: 10px 22px; border-radius: 30px; font-size: 13px; font-weight: 600;
+    z-index: 999; opacity: 0; transition: opacity .3s; pointer-events: none;
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; }
+  .toast.error { background: #3d1a1a; border-color: var(--danger); color: var(--danger); }
+
+  /* MODAL WA MULTI UNIT */
+  .wa-unit-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; margin: 10px 0; }
+  .wa-unit-item {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 7px; padding: 8px 12px; cursor: pointer; transition: border .15s;
+  }
+  .wa-unit-item:hover { border-color: var(--accent); }
+  .wa-unit-item input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .wa-unit-item label { cursor: pointer; flex: 1; font-size: 13px; }
+  .wa-unit-count { color: var(--muted); font-size: 11px; }
+  .wa-select-row { display: flex; gap: 8px; margin-bottom: 6px; }
+  .wa-mode-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .wa-mode-tab { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 600; }
+  .wa-mode-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  /* RESPONSIVE */
+  @media (max-width: 700px) {
+    .item-row { grid-template-columns: 1fr 1fr; }
+    .form-grid { grid-template-columns: 1fr; }
+    .stats-row { grid-template-columns: 1fr 1fr; }
+  }
+
+  /* SCROLLBAR */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  .page-header { margin-bottom: 18px; }
+  .page-header h2 { font-size: 18px; font-weight: 700; }
+  .page-header p { color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+  .empty-state { text-align: center; padding: 40px; color: var(--muted); }
+  .empty-state .icon { font-size: 36px; margin-bottom: 8px; }
+
+  .tag-ksi { background: #1a2a3d; color: var(--accent); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .tag-gab { background: #1a3d2e; color: var(--accent2); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+</style>
+<!-- Firebase Config & Init -->
+<script>
+// ====== FIREBASE CONFIG ======
+const firebaseConfig = {
+  apiKey: "AIzaSyAbsbN8Y-C2OMpkw_BJGBYD0wi2z5eVmxY",
+  authDomain: "kasih-ba054.firebaseapp.com",
+  databaseURL: "https://kasih-ba054-default-rtdb.firebaseio.com",
+  projectId: "kasih-ba054",
+  storageBucket: "kasih-ba054.firebasestorage.app",
+  messagingSenderId: "876532068982",
+  appId: "1:876532068982:web:353faf1f76907ff48ae557"
+};
+
+let fireDB = null;
+let _firebaseReady = false;
+
+function initFirebase() {
+  try {
+    if (typeof firebase === 'undefined') throw new Error('Firebase SDK tidak tersedia');
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+    fireDB = firebase.database();
+    _firebaseReady = true;
+    console.log('Firebase OK');
+  } catch(e) {
+    console.warn('Firebase gagal:', e.message);
+    _firebaseReady = false;
+    updateSyncStatus('offline');
+  }
+}
+
+// ====== CLOUD SYNC ENGINE ======
+function cloudSet(path, data) {
+  if (!_firebaseReady || !fireDB) return Promise.resolve();
+  return fireDB.ref(path).set(data).catch(e => {
+    console.warn('Cloud sync error:', e);
+    showToast('⚠️ Gagal sync cloud, data tersimpan lokal', true);
+  });
+}
+
+function cloudOn(path, cb) {
+  if (!_firebaseReady || !fireDB) return;
+  fireDB.ref(path).on('value', snap => {
+    const val = snap.val();
+    if (val !== null) cb(val);
+  }, err => {
+    console.warn('Cloud listen error:', err);
+    _firebaseReady = false;
+    updateSyncStatus('offline');
+  });
+}
+
+function updateSyncStatus(status) {
+  const el = document.getElementById('sync-status');
+  if (!el) return;
+  if (status === 'online') {
+    el.innerHTML = '🟢 Cloud Sync Aktif';
+    el.style.color = 'var(--accent2)';
+  } else if (status === 'syncing') {
+    el.innerHTML = '🔄 Menyinkronkan...';
+    el.style.color = 'var(--warn)';
+  } else {
+    el.innerHTML = '🔴 Offline (data lokal)';
+    el.style.color = 'var(--danger)';
+  }
+}
+</script>
+
+
+  <!-- Firebase SDK - HARUS di head agar load duluan -->
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+</head>
+<body>
+
+<!-- TOPBAR -->
+<div class="topbar">
+  <div class="logo">WMS <span>GUDANG</span> V1 ☁️</div>
+  <div class="nav-tabs">
+    <button class="nav-tab active" onclick="showPage('master')">📦 Master Stok</button>
+    <button class="nav-tab" onclick="showPage('masuk')">⬇️ Barang Masuk</button>
+    <button class="nav-tab" onclick="showPage('keluar')">⬆️ Barang Keluar</button>
+    <button class="nav-tab" onclick="showPage('laporan')">📊 Laporan</button>
+    <button class="nav-tab" onclick="showPage('nota')">🧾 Nota</button>
+    <button class="nav-tab admin-only" onclick="showPage('akun')">👥 Akun</button>
+  </div>
+</div>
+
+
+<!-- LOGIN OVERLAY -->
+<div class="login-overlay" id="login-overlay">
+  <div class="login-box">
+    <div class="logo">📦</div>
+    <h2>WMS Gudang V1</h2>
+    <p>Masuk untuk melanjutkan</p>
+    <input type="text" id="login-user" placeholder="Username" autocomplete="off">
+    <input type="password" id="login-pass" placeholder="Password">
+    <button class="btn btn-primary" style="width:100%;margin-top:4px" onclick="doLogin()">🔐 Masuk</button>
+    <div class="login-error" id="login-error">Username atau password salah!</div>
+    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);font-size:11px;color:var(--muted)">
+      <strong>Akun default:</strong><br>
+      Admin: <code>admin</code> / <code>admin123</code><br>
+      Anggota: <code>anggota</code> / <code>1234</code>
+    </div>
+  </div>
+</div>
+
+<!-- BACKUP BAR -->
+<div class="backup-bar">
+  <div class="info">💾 Data &nbsp;|&nbsp; <span id="sync-status" style="font-weight:600">🔄 Menghubungkan...</span> &nbsp;|&nbsp; Master: <span id="bb-master">0</span> item &nbsp;|&nbsp; Masuk: <span id="bb-masuk">0</span> &nbsp;|&nbsp; Keluar: <span id="bb-keluar">0</span> &nbsp;|&nbsp; Backup terakhir: <span id="bb-lastbackup">Belum pernah</span></div>
+  <button class="btn btn-success btn-sm" onclick="backupData()">⬇️ Backup Data</button>
+  <button class="btn btn-ghost btn-sm" onclick="document.getElementById('restore-input').click()">⬆️ Restore Data</button>
+  <button class="btn btn-danger btn-sm admin-only" onclick="resetAllData()">🗑️ Reset Semua</button>
+  <input type="file" id="restore-input" accept=".json" style="display:none" onchange="restoreData(event)">
+  <span id="user-badge"></span>
+  <button class="logout-btn" onclick="doLogout()">Keluar</button>
+</div>
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
+<!-- ===================== MASTER STOK ===================== -->
+<div id="page-master" class="page active">
+  <div class="page-header">
+    <h2>📦 Master Stok Barang</h2>
+    <p>Kelola data master stok, harga, dan status barang</p>
+  </div>
+
+  <div class="stats-row" id="master-stats"></div>
+
+  <div class="card admin-only-block">
+    <div class="card-title"><span class="icon" style="background:#1a2a3d">➕</span> Tambah / Edit Barang</div>
+    <div class="form-grid" id="master-form-grid">
+      <div class="form-group"><label>Nama Barang *</label><input id="m-nama" placeholder="Nama barang"></div>
+      <div class="form-group"><label>Nama Barang Acuan</label><input id="m-acuan" placeholder="Nama acuan/referensi"></div>
+      <div class="form-group"><label>Jumlah Stok Awal</label><input id="m-jumlah" type="number" placeholder="0" min="0"></div>
+      <div class="form-group"><label>Satuan</label>
+        <select id="m-satuan">
+          <option>PC</option><option>LITER</option><option>KG</option>
+          <option>BATANG</option><option>PILL</option><option>ROLL</option>
+          <option>LEMBAR</option><option>SET</option><option>BOTOL</option><option>KALENG</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Harga Non PPN (Rp)</label><input id="m-nonppn" type="number" placeholder="0" min="0"></div>
+      <div class="form-group"><label>Harga PPN (Rp)</label><input id="m-ppn" type="number" placeholder="0" min="0"></div>
+      <div class="form-group"><label>Harga Gabungan (Rp)</label><input id="m-gabungan" type="number" placeholder="0" min="0"></div>
+      <div class="form-group"><label>Harga KSI (Rp)</label><input id="m-ksi" type="number" placeholder="0" min="0"></div>
+      <div class="form-group"><label>Status Aman (min stok)</label><input id="m-aman" type="number" placeholder="5" min="0"></div>
+      <div class="form-group"><label>Keterangan</label><input id="m-ket" placeholder="Keterangan tambahan"></div>
+    </div>
+    <input type="hidden" id="m-edit-id">
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="saveMaster()">💾 Simpan Barang</button>
+      <button class="btn btn-ghost" onclick="resetMasterForm()">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="search-bar">
+      <input id="master-search" placeholder="🔍 Cari nama barang..." oninput="renderMasterTable()" style="max-width:300px">
+      <button class="btn btn-success btn-sm" onclick="exportMasterExcel()">📥 Export Excel</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>Nama Barang</th><th>Acuan</th><th>Stok</th><th>Satuan</th>
+            <th>H. Non PPN</th><th>H. PPN</th><th>H. Gabungan</th><th>H. KSI</th>
+            <th>Min Aman</th><th>Status</th><th>Keterangan</th><th>Opsi</th>
+          </tr>
+        </thead>
+        <tbody id="master-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== BARANG MASUK ===================== -->
+<div id="page-masuk" class="page">
+  <div class="page-header">
+    <h2>⬇️ Barang Masuk</h2>
+    <p>Catat penerimaan barang dari supplier</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="icon" style="background:#1a3d2e">📋</span> Form Barang Masuk</div>
+    <div class="form-grid">
+      <div class="form-group"><label>Tanggal *</label><input id="bm-tanggal" type="date"></div>
+      <div class="form-group"><label>Supplier</label><input id="bm-supplier" placeholder="Nama supplier"></div>
+      <div class="form-group"><label>Nama Barang *</label>
+        <select id="bm-barang" onchange="bm_fillAcuan()">
+          <option value="">-- Pilih Barang --</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Nama Barang Acuan</label><input id="bm-acuan" placeholder="Otomatis dari master" readonly></div>
+      <div class="form-group"><label>Jumlah Masuk *</label><input id="bm-jumlah" type="number" placeholder="0" min="1"></div>
+      <div class="form-group"><label>Satuan</label><input id="bm-satuan" placeholder="Otomatis dari master" readonly></div>
+      <div class="form-group"><label>Harga Dasar (boleh kosong)</label><input id="bm-hargadasar" type="number" placeholder="Optional"></div>
+      <div class="form-group"><label>Harga PPN (boleh kosong)</label><input id="bm-hargappn" type="number" placeholder="Optional"></div>
+      <div class="form-group"><label>Keterangan</label><input id="bm-ket" placeholder="Keterangan"></div>
+    </div>
+    <input type="hidden" id="bm-edit-id">
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="saveBarangMasuk()">💾 Simpan</button>
+      <button class="btn btn-ghost" onclick="resetBMForm()">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="search-bar">
+      <input id="masuk-search" placeholder="🔍 Cari..." oninput="renderMasukTable()" style="max-width:300px">
+      <button class="btn btn-success btn-sm" onclick="exportMasukExcel()">📥 Export Excel</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>Tanggal</th><th>Supplier</th><th>Nama Barang</th><th>Acuan</th>
+            <th>Jumlah</th><th>Satuan</th><th>H. Dasar</th><th>H. PPN</th><th>Keterangan</th><th>Opsi</th>
+          </tr>
+        </thead>
+        <tbody id="masuk-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== BARANG KELUAR ===================== -->
+<div id="page-keluar" class="page">
+  <div class="page-header">
+    <h2>⬆️ Barang Keluar</h2>
+    <p>Catat pengeluaran barang untuk unit KSI maupun Gabungan</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="icon" style="background:#3d1a1a">📤</span> Form Barang Keluar</div>
+    <div class="form-grid">
+      <div class="form-group"><label>Tanggal *</label><input id="bk-tanggal" type="date"></div>
+      <div class="form-group"><label>Tipe Pemakaian *</label>
+        <select id="bk-tipe" onchange="renderItemRows()">
+          <option value="KSI">KSI</option>
+          <option value="GABUNGAN">GABUNGAN</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Kode Unit</label><input id="bk-unit" placeholder="Contoh: D155, PC200"></div>
+      <div class="form-group"><label>Nama Pengambil / Mekanik</label><input id="bk-mekanik" placeholder="Nama mekanik"></div>
+      <div class="form-group" style="grid-column:1/-1"><label>Keterangan</label><input id="bk-ket" placeholder="Keterangan pekerjaan/keperluan"></div>
+    </div>
+
+    <div class="sep"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong style="font-size:13px">Daftar Barang Dikeluarkan</strong>
+      <button class="btn btn-ghost btn-sm" onclick="addItemRow()">➕ Tambah Barang</button>
+    </div>
+    <div class="item-rows" id="item-rows-container"></div>
+
+    <input type="hidden" id="bk-edit-id">
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="saveBarangKeluar()">💾 Simpan Transaksi</button>
+      <button class="btn btn-ghost" onclick="resetBKForm()">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="search-bar">
+      <input id="keluar-search" placeholder="🔍 Cari unit/mekanik..." oninput="renderKeluarTable()" style="max-width:300px">
+      <select id="keluar-filter-tipe" onchange="renderKeluarTable()" style="max-width:150px">
+        <option value="">Semua Tipe</option>
+        <option value="KSI">KSI</option>
+        <option value="GABUNGAN">GABUNGAN</option>
+      </select>
+      <button class="btn btn-success btn-sm" onclick="exportKeluarExcel()">📥 Export Excel</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>Tanggal</th><th>Tipe</th><th>Kode Unit</th><th>Mekanik</th>
+            <th>Barang</th><th>Total Item</th><th>Total Harga</th><th>Keterangan</th><th>Opsi</th>
+          </tr>
+        </thead>
+        <tbody id="keluar-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== LAPORAN ===================== -->
+<div id="page-laporan" class="page">
+  <div class="page-header">
+    <h2>📊 Laporan</h2>
+    <p>Laporan harian & bulanan, filter per tipe dan unit</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">🔍 Filter Laporan</div>
+    <div class="filter-row">
+      <div class="form-group"><label>Tipe</label>
+        <select id="lap-tipe">
+          <option value="">Semua</option>
+          <option value="KSI">KSI</option>
+          <option value="GABUNGAN">GABUNGAN</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Kode Unit</label><input id="lap-unit" placeholder="Kosong = semua"></div>
+      <div class="form-group"><label>Dari Tanggal</label><input id="lap-dari" type="date"></div>
+      <div class="form-group"><label>Sampai Tanggal</label><input id="lap-sampai" type="date"></div>
+      <div class="form-group"><label>Bulan</label>
+        <select id="lap-bulan">
+          <option value="">-- Pilih Bulan --</option>
+          <option value="01">Januari</option><option value="02">Februari</option>
+          <option value="03">Maret</option><option value="04">April</option>
+          <option value="05">Mei</option><option value="06">Juni</option>
+          <option value="07">Juli</option><option value="08">Agustus</option>
+          <option value="09">September</option><option value="10">Oktober</option>
+          <option value="11">November</option><option value="12">Desember</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Tahun</label><input id="lap-tahun" type="number" placeholder="2025" style="max-width:100px"></div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="renderLaporan()">🔍 Tampilkan</button>
+      <button class="btn btn-success" onclick="exportLaporanExcel()">📥 Export Excel</button>
+      <button class="btn btn-warn" onclick="openWAModal('laporan')">💬 Kirim WhatsApp</button>
+    </div>
+  </div>
+
+  <div class="stats-row" id="lap-stats"></div>
+
+  <div class="card">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>Tanggal</th><th>Tipe</th><th>Kode Unit</th><th>Mekanik</th>
+            <th>Nama Barang</th><th>Jumlah</th><th>Satuan</th><th>Harga Satuan</th><th>Total</th><th>Status Bekas</th>
+          </tr>
+        </thead>
+        <tbody id="laporan-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== NOTA ===================== -->
+<div id="page-nota" class="page">
+  <div class="page-header">
+    <h2>🧾 Nota</h2>
+    <p>Cetak nota harian/bulanan, per KSI atau Gabungan</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">⚙️ Pengaturan Nota</div>
+    <div class="filter-row">
+      <div class="form-group"><label>Tipe Nota</label>
+        <select id="nota-tipe">
+          <option value="">Semua</option>
+          <option value="KSI">KSI</option>
+          <option value="GABUNGAN">GABUNGAN</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Kode Unit (kosong = semua)</label><input id="nota-unit" placeholder="Contoh: D155"></div>
+      <div class="form-group"><label>Mode</label>
+        <select id="nota-mode" onchange="toggleNotaDate()">
+          <option value="harian">Harian</option>
+          <option value="bulanan">Bulanan</option>
+        </select>
+      </div>
+      <div class="form-group" id="nota-tgl-wrap"><label>Tanggal</label><input id="nota-tgl" type="date"></div>
+      <div class="form-group" id="nota-bln-wrap" style="display:none">
+        <label>Bulan</label>
+        <select id="nota-bln">
+          <option value="01">Januari</option><option value="02">Februari</option>
+          <option value="03">Maret</option><option value="04">April</option>
+          <option value="05">Mei</option><option value="06">Juni</option>
+          <option value="07">Juli</option><option value="08">Agustus</option>
+          <option value="09">September</option><option value="10">Oktober</option>
+          <option value="11">November</option><option value="12">Desember</option>
+        </select>
+      </div>
+      <div class="form-group" id="nota-thn-wrap" style="display:none"><label>Tahun</label><input id="nota-thn" type="number" placeholder="2025"></div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="generateNota()">🧾 Generate Nota</button>
+      <button class="btn btn-success" onclick="exportNotaExcel()">📥 Simpan Excel</button>
+      <button class="btn btn-warn" onclick="openWAModal('nota')">💬 Kirim WhatsApp</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="nota-preview" id="nota-preview">Nota belum di-generate. Atur filter di atas lalu klik "Generate Nota".</div>
+  </div>
+</div>
+
+
+<!-- MODAL WA MULTI UNIT -->
+<div class="modal-overlay" id="wa-modal">
+  <div class="modal" style="max-width:620px">
+    <div class="modal-title">💬 Kirim WhatsApp</div>
+
+    <div class="form-grid" style="margin-bottom:12px">
+      <div class="form-group">
+        <label>Tipe</label>
+        <select id="wa-tipe">
+          <option value="">Semua Tipe</option>
+          <option value="KSI">KSI</option>
+          <option value="GABUNGAN">GABUNGAN</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Periode</label>
+        <select id="wa-periode" onchange="toggleWAPeriode()">
+          <option value="harian">Harian</option>
+          <option value="bulanan">Bulanan</option>
+          <option value="custom">Rentang Tanggal</option>
+          <option value="semua">Semua Data</option>
+        </select>
+      </div>
+      <div class="form-group" id="wa-tgl-wrap">
+        <label>Tanggal</label>
+        <input id="wa-tgl" type="date">
+      </div>
+      <div class="form-group" id="wa-bln-wrap" style="display:none">
+        <label>Bulan</label>
+        <select id="wa-bln">
+          <option value="01">Januari</option><option value="02">Februari</option>
+          <option value="03">Maret</option><option value="04">April</option>
+          <option value="05">Mei</option><option value="06">Juni</option>
+          <option value="07">Juli</option><option value="08">Agustus</option>
+          <option value="09">September</option><option value="10">Oktober</option>
+          <option value="11">November</option><option value="12">Desember</option>
+        </select>
+      </div>
+      <div class="form-group" id="wa-thn-wrap" style="display:none">
+        <label>Tahun</label>
+        <input id="wa-thn" type="number" placeholder="2025">
+      </div>
+      <div class="form-group" id="wa-dari-wrap" style="display:none">
+        <label>Dari Tanggal</label>
+        <input id="wa-dari" type="date">
+      </div>
+      <div class="form-group" id="wa-sampai-wrap" style="display:none">
+        <label>Sampai Tanggal</label>
+        <input id="wa-sampai" type="date">
+      </div>
+    </div>
+
+    <div class="sep"></div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;font-weight:600">PILIH UNIT YANG AKAN DIKIRIM</div>
+
+    <div class="wa-mode-tabs">
+      <button class="wa-mode-tab active" id="wa-mode-gabung" onclick="setWAMode('gabung')">📋 1 Pesan Semua Unit</button>
+      <button class="wa-mode-tab" id="wa-mode-pisah" onclick="setWAMode('pisah')">📨 Pisah per Unit</button>
+    </div>
+
+    <div class="wa-select-row">
+      <button class="btn btn-ghost btn-sm" onclick="waSelectAll(true)">✅ Pilih Semua</button>
+      <button class="btn btn-ghost btn-sm" onclick="waSelectAll(false)">⬜ Kosongkan</button>
+      <button class="btn btn-ghost btn-sm" onclick="refreshWAUnits()">🔄 Refresh Unit</button>
+    </div>
+    <div class="wa-unit-list" id="wa-unit-list"></div>
+
+    <div class="sep"></div>
+    <div id="wa-preview-info" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>
+
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeWAModal()">Batal</button>
+      <button class="btn btn-warn" onclick="doKirimWA()">💬 Kirim WhatsApp</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ===================== AKUN ===================== -->
+<div id="page-akun" class="page">
+  <div class="page-header">
+    <h2>👥 Kelola Akun</h2>
+    <p>Tambah, ubah, atau hapus akun pengguna (Hanya Admin)</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="icon" style="background:#1a2a3d">➕</span> Tambah / Edit Akun</div>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Username *</label>
+        <input id="akun-user" placeholder="Contoh: iyan, budi, siti" autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label>Password *</label>
+        <input id="akun-pass" type="password" placeholder="Minimal 4 karakter">
+      </div>
+      <div class="form-group">
+        <label>Role *</label>
+        <select id="akun-role">
+          <option value="admin">👑 Admin</option>
+          <option value="anggota">👤 Anggota</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Nama Tampil</label>
+        <input id="akun-label" placeholder="Contoh: Iyan (Admin)">
+      </div>
+    </div>
+    <input type="hidden" id="akun-edit-key">
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="saveAkun()">💾 Simpan Akun</button>
+      <button class="btn btn-ghost" onclick="resetAkunForm()">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="icon" style="background:#1a3d2e">📋</span> Daftar Akun</div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Username</th><th>Nama Tampil</th><th>Role</th><th>Opsi</th></tr>
+        </thead>
+        <tbody id="akun-tbody"></tbody>
+      </table>
+    </div>
+    <p style="margin-top:10px;font-size:11px;color:var(--muted)">⚠️ Akun <strong>admin</strong> tidak bisa dihapus. Minimal harus ada 1 admin aktif.</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="icon" style="background:#3d2e1a">🔑</span> Ganti Password Saya</div>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Password Lama</label>
+        <input id="cp-lama" type="password" placeholder="Password saat ini">
+      </div>
+      <div class="form-group">
+        <label>Password Baru</label>
+        <input id="cp-baru" type="password" placeholder="Password baru">
+      </div>
+      <div class="form-group">
+        <label>Konfirmasi Password Baru</label>
+        <input id="cp-konfirm" type="password" placeholder="Ulangi password baru">
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-warn" onclick="gantiPassword()">🔑 Ganti Password</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL DETAIL KELUAR -->
+<div class="modal-overlay" id="detail-modal">
+  <div class="modal">
+    <div class="modal-title">Detail Barang Keluar</div>
+    <div id="detail-modal-content"></div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeDetailModal()">Tutup</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ================= DATA STORE =================
+let db = {
+  master: JSON.parse(localStorage.getItem('wms_master') || '[]'),
+  masuk: JSON.parse(localStorage.getItem('wms_masuk') || '[]'),
+  keluar: JSON.parse(localStorage.getItem('wms_keluar') || '[]'),
+};
+let nextId = { master: 1, masuk: 1, keluar: 1 };
+
+function saveDB() {
+  localStorage.setItem('wms_master', JSON.stringify(db.master));
+  localStorage.setItem('wms_masuk', JSON.stringify(db.masuk));
+  localStorage.setItem('wms_keluar', JSON.stringify(db.keluar));
+  updateBackupBar();
+  // Sync ke Firebase
+  updateSyncStatus('syncing');
+  Promise.all([
+    cloudSet('wms/master', db.master.length ? db.master : null),
+    cloudSet('wms/masuk', db.masuk.length ? db.masuk : null),
+    cloudSet('wms/keluar', db.keluar.length ? db.keluar : null),
+  ]).then(() => { updateSyncStatus('online'); autoBackupToCloud(); })
+    .catch(() => updateSyncStatus('offline'));
+}
+
+function genId(type) {
+  const existing = db[type].map(x => x.id || 0);
+  return existing.length ? Math.max(...existing) + 1 : 1;
+}
+
+// ================= NAVIGATION =================
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+  document.getElementById('page-' + name).classList.add('active');
+  const tabs = ['master','masuk','keluar','laporan','nota','akun'];
+  document.querySelectorAll('.nav-tab')[tabs.indexOf(name)].classList.add('active');
+  if (name === 'master') { renderMasterStats(); renderMasterTable(); }
+  if (name === 'masuk') { populateBMSelect(); renderMasukTable(); }
+  if (name === 'keluar') { renderItemRows(); renderKeluarTable(); }
+  if (name === 'laporan') { renderLaporan(); }
+}
+
+// ================= UTILS =================
+function rp(n) { return 'Rp ' + Number(n||0).toLocaleString('id-ID'); }
+function today() { return new Date().toISOString().slice(0,10); }
+function fmtDate(d) {
+  if (!d) return '-';
+  const [y,m,dd] = d.split('-');
+  return `${dd}/${m}/${y}`;
+}
+
+// ================= MASTER STOK =================
+function saveMaster() {
+  const nama = document.getElementById('m-nama').value.trim();
+  if (!nama) return alert('Nama barang wajib diisi!');
+  const editId = document.getElementById('m-edit-id').value;
+  const obj = {
+    id: editId ? parseInt(editId) : genId('master'),
+    nama, acuan: document.getElementById('m-acuan').value.trim(),
+    jumlah: parseFloat(document.getElementById('m-jumlah').value) || 0,
+    satuan: document.getElementById('m-satuan').value,
+    nonppn: parseFloat(document.getElementById('m-nonppn').value) || 0,
+    ppn: parseFloat(document.getElementById('m-ppn').value) || 0,
+    gabungan: parseFloat(document.getElementById('m-gabungan').value) || 0,
+    ksi: parseFloat(document.getElementById('m-ksi').value) || 0,
+    aman: parseFloat(document.getElementById('m-aman').value) || 5,
+    ket: document.getElementById('m-ket').value.trim(),
+  };
+  if (editId) {
+    const idx = db.master.findIndex(x => x.id === parseInt(editId));
+    db.master[idx] = obj;
+  } else {
+    db.master.push(obj);
+  }
+  saveDB();
+  resetMasterForm();
+  renderMasterStats();
+  renderMasterTable();
+}
+
+function resetMasterForm() {
+  ['m-nama','m-acuan','m-jumlah','m-nonppn','m-ppn','m-gabungan','m-ksi','m-aman','m-ket','m-edit-id'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('m-satuan').value = 'PC';
+}
+
+function editMaster(id) {
+  const b = db.master.find(x => x.id === id);
+  if (!b) return;
+  document.getElementById('m-nama').value = b.nama;
+  document.getElementById('m-acuan').value = b.acuan || '';
+  document.getElementById('m-jumlah').value = b.jumlah;
+  document.getElementById('m-satuan').value = b.satuan;
+  document.getElementById('m-nonppn').value = b.nonppn;
+  document.getElementById('m-ppn').value = b.ppn;
+  document.getElementById('m-gabungan').value = b.gabungan;
+  document.getElementById('m-ksi').value = b.ksi;
+  document.getElementById('m-aman').value = b.aman;
+  document.getElementById('m-ket').value = b.ket || '';
+  document.getElementById('m-edit-id').value = id;
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function deleteMaster(id) {
+  if (_currentRole !== 'admin') return showToast('⛔ Hanya Admin!', true);
+  if (!confirm('Hapus barang ini?')) return;
+  db.master = db.master.filter(x => x.id !== id);
+  saveDB();
+  renderMasterStats();
+  renderMasterTable();
+}
+
+function renderMasterStats() {
+  const total = db.master.length;
+  const aman = db.master.filter(b => b.jumlah >= b.aman).length;
+  const kritis = db.master.filter(b => b.jumlah > 0 && b.jumlah < b.aman).length;
+  const habis = db.master.filter(b => b.jumlah <= 0).length;
+  document.getElementById('master-stats').innerHTML = `
+    <div class="stat-card blue"><div class="label">Total Item</div><div class="value">${total}</div></div>
+    <div class="stat-card green"><div class="label">Stok Aman</div><div class="value">${aman}</div></div>
+    <div class="stat-card warn"><div class="label">Stok Kritis</div><div class="value">${kritis}</div></div>
+    <div class="stat-card red"><div class="label">Stok Habis</div><div class="value">${habis}</div></div>
+  `;
+}
+
+function renderMasterTable() {
+  const q = document.getElementById('master-search').value.toLowerCase();
+  const data = db.master.filter(b => !q || b.nama.toLowerCase().includes(q) || (b.acuan||'').toLowerCase().includes(q));
+  const tbody = document.getElementById('master-tbody');
+  if (!data.length) { tbody.innerHTML = `<tr><td colspan="13"><div class="empty-state"><div class="icon">📦</div>Belum ada data barang</div></td></tr>`; return; }
+  tbody.innerHTML = data.map((b, i) => {
+    const status = b.jumlah <= 0 ? `<span class="badge badge-red">HABIS</span>`
+      : b.jumlah < b.aman ? `<span class="badge badge-warn">KRITIS</span>`
+      : `<span class="badge badge-green">AMAN</span>`;
+    return `<tr>
+      <td>${i+1}</td>
+      <td><strong>${b.nama}</strong></td>
+      <td>${b.acuan||'-'}</td>
+      <td><strong>${b.jumlah}</strong></td>
+      <td>${b.satuan}</td>
+      <td>${rp(b.nonppn)}</td>
+      <td>${rp(b.ppn)}</td>
+      <td>${rp(b.gabungan)}</td>
+      <td>${rp(b.ksi)}</td>
+      <td>${b.aman}</td>
+      <td>${status}</td>
+      <td>${b.ket||'-'}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-ghost btn-sm admin-only" onclick="editMaster(${b.id})">✏️</button>
+        <button class="btn btn-danger btn-sm admin-only" onclick="deleteMaster(${b.id})">🗑️</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function exportMasterExcel() {
+  const data = db.master.map((b,i) => ({
+    No: i+1, 'Nama Barang': b.nama, 'Nama Acuan': b.acuan||'',
+    Stok: b.jumlah, Satuan: b.satuan,
+    'H. Non PPN': b.nonppn, 'H. PPN': b.ppn,
+    'H. Gabungan': b.gabungan, 'H. KSI': b.ksi,
+    'Min Aman': b.aman, Keterangan: b.ket||''
+  }));
+  if (!data.length) return alert('Tidak ada data!');
+  exportToFile(data, `Master_Stok_${today()}.xlsx`);
+}
+
+// ================= BARANG MASUK =================
+function populateBMSelect() {
+  const sel = document.getElementById('bm-barang');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">-- Pilih Barang --</option>' +
+    db.master.map(b => `<option value="${b.id}">${b.nama}</option>`).join('');
+  if (cur) sel.value = cur;
+}
+
+function bm_fillAcuan() {
+  const id = parseInt(document.getElementById('bm-barang').value);
+  const b = db.master.find(x => x.id === id);
+  document.getElementById('bm-acuan').value = b ? (b.acuan||'') : '';
+  document.getElementById('bm-satuan').value = b ? b.satuan : '';
+}
+
+function saveBarangMasuk() {
+  const barangId = parseInt(document.getElementById('bm-barang').value);
+  const jumlah = parseFloat(document.getElementById('bm-jumlah').value);
+  if (!barangId) return alert('Pilih barang terlebih dahulu!');
+  if (!jumlah || jumlah <= 0) return alert('Jumlah masuk harus diisi!');
+  const editId = document.getElementById('bm-edit-id').value;
+  const b = db.master.find(x => x.id === barangId);
+  const obj = {
+    id: editId ? parseInt(editId) : genId('masuk'),
+    tanggal: document.getElementById('bm-tanggal').value || today(),
+    supplier: document.getElementById('bm-supplier').value.trim(),
+    barangId, namaBarang: b ? b.nama : '',
+    acuan: document.getElementById('bm-acuan').value,
+    jumlah,
+    satuan: document.getElementById('bm-satuan').value,
+    hargaDasar: parseFloat(document.getElementById('bm-hargadasar').value) || 0,
+    hargaPPN: parseFloat(document.getElementById('bm-hargappn').value) || 0,
+    ket: document.getElementById('bm-ket').value.trim(),
+  };
+  if (editId) {
+    const old = db.masuk.find(x => x.id === parseInt(editId));
+    if (old) {
+      const m = db.master.find(x => x.id === old.barangId);
+      if (m) m.jumlah = Math.max(0, m.jumlah - old.jumlah);
+    }
+    const idx = db.masuk.findIndex(x => x.id === parseInt(editId));
+    db.masuk[idx] = obj;
+  } else {
+    db.masuk.push(obj);
+  }
+  // update stok
+  const master = db.master.find(x => x.id === barangId);
+  if (master) master.jumlah += jumlah;
+  saveDB();
+  resetBMForm();
+  renderMasukTable();
+}
+
+function resetBMForm() {
+  document.getElementById('bm-barang').value = '';
+  document.getElementById('bm-acuan').value = '';
+  document.getElementById('bm-satuan').value = '';
+  ['bm-tanggal','bm-supplier','bm-jumlah','bm-hargadasar','bm-hargappn','bm-ket','bm-edit-id'].forEach(id => document.getElementById(id).value = '');
+}
+
+function deleteMasuk(id) {
+  if (_currentRole !== 'admin') return showToast('⛔ Hanya Admin!', true);
+  if (!confirm('Hapus data masuk ini? Stok akan dikurangi kembali.')) return;
+  const old = db.masuk.find(x => x.id === id);
+  if (old) {
+    const m = db.master.find(x => x.id === old.barangId);
+    if (m) m.jumlah = Math.max(0, m.jumlah - old.jumlah);
+  }
+  db.masuk = db.masuk.filter(x => x.id !== id);
+  saveDB();
+  renderMasukTable();
+}
+
+function renderMasukTable() {
+  const q = document.getElementById('masuk-search').value.toLowerCase();
+  const data = db.masuk.filter(b => !q || b.namaBarang.toLowerCase().includes(q) || (b.supplier||'').toLowerCase().includes(q));
+  const tbody = document.getElementById('masuk-tbody');
+  if (!data.length) { tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><div class="icon">⬇️</div>Belum ada data barang masuk</div></td></tr>`; return; }
+  tbody.innerHTML = [...data].reverse().map((b, i) => `<tr>
+    <td>${i+1}</td>
+    <td>${fmtDate(b.tanggal)}</td>
+    <td>${b.supplier||'-'}</td>
+    <td>${b.namaBarang}</td>
+    <td>${b.acuan||'-'}</td>
+    <td><strong>${b.jumlah}</strong></td>
+    <td>${b.satuan}</td>
+    <td>${b.hargaDasar ? rp(b.hargaDasar) : '-'}</td>
+    <td>${b.hargaPPN ? rp(b.hargaPPN) : '-'}</td>
+    <td>${b.ket||'-'}</td>
+    <td><button class="btn btn-danger btn-sm admin-only" onclick="deleteMasuk(${b.id})">🗑️</button></td>
+  </tr>`).join('');
+}
+
+function exportMasukExcel() {
+  const data = db.masuk.map((b,i) => ({
+    No: i+1, Tanggal: b.tanggal, Supplier: b.supplier||'',
+    'Nama Barang': b.namaBarang, Acuan: b.acuan||'',
+    Jumlah: b.jumlah, Satuan: b.satuan,
+    'H. Dasar': b.hargaDasar||'', 'H. PPN': b.hargaPPN||'', Keterangan: b.ket||''
+  }));
+  if (!data.length) return alert('Tidak ada data barang masuk!');
+  exportToFile(data, `Barang_Masuk_${today()}.xlsx`);
+}
+
+// ================= BARANG KELUAR =================
+let itemRows = [];
+
+function addItemRow() {
+  itemRows.push({ barangId:'', jumlah:1, satuan:'PC', statusBekas:'Tidak Ada', harga:0 });
+  renderItemRowsUI();
+}
+
+function removeItemRow(idx) {
+  itemRows.splice(idx, 1);
+  renderItemRowsUI();
+}
+
+function renderItemRows() {
+  if (itemRows.length === 0) addItemRow();
+  else renderItemRowsUI();
+}
+
+function renderItemRowsUI() {
+  const tipe = document.getElementById('bk-tipe').value;
+  const container = document.getElementById('item-rows-container');
+  container.innerHTML = itemRows.map((row, idx) => `
+    <div class="item-row">
+      <div class="form-group">
+        <label>Nama Barang</label>
+        <select onchange="bk_setBarang(${idx}, this.value)">
+          <option value="">-- Pilih --</option>
+          ${db.master.map(b => `<option value="${b.id}" ${b.id == row.barangId ? 'selected':''}>${b.nama}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Jumlah</label>
+        <input type="number" min="0.01" step="0.01" value="${row.jumlah}" onchange="bk_setVal(${idx},'jumlah',this.value)">
+      </div>
+      <div class="form-group">
+        <label>Satuan</label>
+        <select onchange="bk_setVal(${idx},'satuan',this.value)">
+          ${['PC','LITER','KG','BATANG','PILL','ROLL','LEMBAR','SET'].map(s=>`<option ${s===row.satuan?'selected':''}>${s}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Status Bekas</label>
+        <select onchange="bk_setVal(${idx},'statusBekas',this.value)">
+          <option ${row.statusBekas==='Tidak Ada'?'selected':''}>Tidak Ada</option>
+          <option ${row.statusBekas==='Ada'?'selected':''}>Ada</option>
+          <option ${row.statusBekas==='Gantung'?'selected':''}>Gantung</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Harga (${tipe})</label>
+        <input type="number" min="0" value="${row.harga}" onchange="bk_setVal(${idx},'harga',this.value)" placeholder="Auto dari stok">
+      </div>
+      <div class="form-group">
+        <label>Subtotal</label>
+        <input readonly value="${rp(row.jumlah * row.harga)}" style="color:var(--accent2);font-weight:600">
+      </div>
+      <button class="remove-btn" onclick="removeItemRow(${idx})">✕</button>
+    </div>
+  `).join('');
+}
+
+function bk_setBarang(idx, val) {
+  itemRows[idx].barangId = val;
+  const tipe = document.getElementById('bk-tipe').value;
+  const b = db.master.find(x => x.id == val);
+  if (b) {
+    itemRows[idx].satuan = b.satuan;
+    itemRows[idx].harga = tipe === 'KSI' ? b.ksi : b.gabungan;
+  }
+  renderItemRowsUI();
+}
+
+function bk_setVal(idx, key, val) {
+  itemRows[idx][key] = key === 'jumlah' || key === 'harga' ? parseFloat(val)||0 : val;
+  renderItemRowsUI();
+}
+
+function saveBarangKeluar() {
+  const validItems = itemRows.filter(r => r.barangId && r.jumlah > 0);
+  if (!validItems.length) return alert('Tambahkan minimal 1 barang!');
+  const editId = document.getElementById('bk-edit-id').value;
+
+  // jika edit, kembalikan stok dulu
+  if (editId) {
+    const old = db.keluar.find(x => x.id === parseInt(editId));
+    if (old) old.items.forEach(item => {
+      const m = db.master.find(x => x.id == item.barangId);
+      if (m) m.jumlah += item.jumlah;
+    });
+  }
+
+  // cek stok cukup
+  for (const item of validItems) {
+    const m = db.master.find(x => x.id == item.barangId);
+    if (!m) continue;
+    if (m.jumlah < item.jumlah) {
+      if (!confirm(`Stok ${m.nama} tidak cukup (ada: ${m.jumlah}). Tetap lanjut?`)) return;
+    }
+  }
+
+  const obj = {
+    id: editId ? parseInt(editId) : genId('keluar'),
+    tanggal: document.getElementById('bk-tanggal').value || today(),
+    tipe: document.getElementById('bk-tipe').value,
+    unit: document.getElementById('bk-unit').value.trim(),
+    mekanik: document.getElementById('bk-mekanik').value.trim(),
+    ket: document.getElementById('bk-ket').value.trim(),
+    items: validItems.map(r => {
+      const b = db.master.find(x => x.id == r.barangId);
+      return { ...r, namaBarang: b ? b.nama : '' };
+    })
+  };
+
+  if (editId) {
+    const idx = db.keluar.findIndex(x => x.id === parseInt(editId));
+    db.keluar[idx] = obj;
+  } else {
+    db.keluar.push(obj);
+  }
+
+  // kurangi stok
+  validItems.forEach(item => {
+    const m = db.master.find(x => x.id == item.barangId);
+    if (m) m.jumlah = Math.max(0, m.jumlah - item.jumlah);
+  });
+
+  saveDB();
+  resetBKForm();
+  renderKeluarTable();
+  alert('✅ Data barang keluar berhasil disimpan!');
+}
+
+function resetBKForm() {
+  ['bk-tanggal','bk-unit','bk-mekanik','bk-ket','bk-edit-id'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('bk-tipe').value = 'KSI';
+  itemRows = [{ barangId:'', jumlah:1, satuan:'PC', statusBekas:'Tidak Ada', harga:0 }];
+  renderItemRowsUI();
+}
+
+function deleteKeluar(id) {
+  if (_currentRole !== 'admin') return showToast('⛔ Hanya Admin!', true);
+  if (!confirm('Hapus transaksi ini? Stok akan dikembalikan.')) return;
+  const old = db.keluar.find(x => x.id === id);
+  if (old) old.items.forEach(item => {
+    const m = db.master.find(x => x.id == item.barangId);
+    if (m) m.jumlah += item.jumlah;
+  });
+  db.keluar = db.keluar.filter(x => x.id !== id);
+  saveDB();
+  renderKeluarTable();
+}
+
+function showDetailKeluar(id) {
+  const trx = db.keluar.find(x => x.id === id);
+  if (!trx) return;
+  const total = trx.items.reduce((a,b) => a + b.jumlah * b.harga, 0);
+  document.getElementById('detail-modal-content').innerHTML = `
+    <div style="margin-bottom:12px">
+      <p><strong>Tanggal:</strong> ${fmtDate(trx.tanggal)}</p>
+      <p><strong>Tipe:</strong> <span class="${trx.tipe==='KSI'?'tag-ksi':'tag-gab'}">${trx.tipe}</span></p>
+      <p><strong>Unit:</strong> ${trx.unit||'-'}</p>
+      <p><strong>Mekanik:</strong> ${trx.mekanik||'-'}</p>
+      <p><strong>Keterangan:</strong> ${trx.ket||'-'}</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Barang</th><th>Jumlah</th><th>Satuan</th><th>Harga</th><th>Subtotal</th><th>Bekas</th></tr></thead>
+        <tbody>
+          ${trx.items.map(i => `<tr>
+            <td>${i.namaBarang}</td><td>${i.jumlah}</td><td>${i.satuan}</td>
+            <td>${rp(i.harga)}</td><td>${rp(i.jumlah*i.harga)}</td>
+            <td>${i.statusBekas||'-'}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <p style="margin-top:10px;text-align:right"><strong>TOTAL: ${rp(total)}</strong></p>
+  `;
+  document.getElementById('detail-modal').classList.add('open');
+}
+
+function closeDetailModal() {
+  document.getElementById('detail-modal').classList.remove('open');
+}
+
+function renderKeluarTable() {
+  const q = document.getElementById('keluar-search').value.toLowerCase();
+  const ft = document.getElementById('keluar-filter-tipe').value;
+  const data = db.keluar.filter(b =>
+    (!ft || b.tipe === ft) &&
+    (!q || (b.unit||'').toLowerCase().includes(q) || (b.mekanik||'').toLowerCase().includes(q))
+  );
+  const tbody = document.getElementById('keluar-tbody');
+  if (!data.length) { tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><div class="icon">⬆️</div>Belum ada data barang keluar</div></td></tr>`; return; }
+  tbody.innerHTML = [...data].reverse().map((b, i) => {
+    const total = b.items.reduce((a,x) => a + x.jumlah * x.harga, 0);
+    const namaList = b.items.map(x => x.namaBarang).join(', ');
+    return `<tr>
+      <td>${i+1}</td>
+      <td>${fmtDate(b.tanggal)}</td>
+      <td><span class="${b.tipe==='KSI'?'tag-ksi':'tag-gab'}">${b.tipe}</span></td>
+      <td>${b.unit||'-'}</td>
+      <td>${b.mekanik||'-'}</td>
+      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${namaList}">${namaList||'-'}</td>
+      <td>${b.items.length} item</td>
+      <td>${rp(total)}</td>
+      <td>${b.ket||'-'}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-ghost btn-sm" onclick="showDetailKeluar(${b.id})">👁️</button>
+        <button class="btn btn-danger btn-sm admin-only" onclick="deleteKeluar(${b.id})">🗑️</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function exportKeluarExcel() {
+  const rows = [];
+  db.keluar.forEach(trx => {
+    trx.items.forEach(item => {
+      rows.push({
+        Tanggal: trx.tanggal, Tipe: trx.tipe,
+        'Kode Unit': trx.unit||'', Mekanik: trx.mekanik||'',
+        'Nama Barang': item.namaBarang,
+        Jumlah: item.jumlah, Satuan: item.satuan,
+        Harga: item.harga, Total: item.jumlah * item.harga,
+        'Status Bekas': item.statusBekas||'',
+        Keterangan: trx.ket||''
+      });
+    });
+  });
+  if (!rows.length) return alert('Tidak ada data barang keluar!');
+  exportToFile(rows, `Barang_Keluar_${today()}.xlsx`);
+}
+
+// ================= LAPORAN =================
+function getFilteredLaporan() {
+  const tipe = document.getElementById('lap-tipe').value;
+  const unit = document.getElementById('lap-unit').value.trim().toLowerCase();
+  const dari = document.getElementById('lap-dari').value;
+  const sampai = document.getElementById('lap-sampai').value;
+  const bulan = document.getElementById('lap-bulan').value;
+  const tahun = document.getElementById('lap-tahun').value;
+
+  const rows = [];
+  db.keluar.forEach(trx => {
+    if (tipe && trx.tipe !== tipe) return;
+    if (unit && !(trx.unit||'').toLowerCase().includes(unit)) return;
+    if (dari && trx.tanggal < dari) return;
+    if (sampai && trx.tanggal > sampai) return;
+    if (bulan && !trx.tanggal.includes(`-${bulan}-`)) return;
+    if (tahun && !trx.tanggal.startsWith(tahun)) return;
+    trx.items.forEach(item => {
+      rows.push({ ...item, tanggal: trx.tanggal, tipe: trx.tipe, unit: trx.unit, mekanik: trx.mekanik, ket: trx.ket, trxId: trx.id });
+    });
+  });
+  return rows;
+}
+
+function renderLaporan() {
+  const rows = getFilteredLaporan();
+  const totalItem = rows.length;
+  const totalQty = rows.reduce((a,b) => a+b.jumlah, 0);
+  const totalHarga = rows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+  const trxCount = new Set(rows.map(r=>r.trxId)).size;
+
+  document.getElementById('lap-stats').innerHTML = `
+    <div class="stat-card blue"><div class="label">Transaksi</div><div class="value">${trxCount}</div></div>
+    <div class="stat-card green"><div class="label">Total Item</div><div class="value">${totalItem}</div></div>
+    <div class="stat-card warn"><div class="label">Total Qty</div><div class="value">${totalQty}</div></div>
+    <div class="stat-card red"><div class="label">Total Nilai</div><div class="value" style="font-size:14px">${rp(totalHarga)}</div></div>
+  `;
+
+  const tbody = document.getElementById('laporan-tbody');
+  if (!rows.length) { tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><div class="icon">📊</div>Tidak ada data untuk filter ini</div></td></tr>`; return; }
+  tbody.innerHTML = rows.map((r,i) => `<tr>
+    <td>${i+1}</td>
+    <td>${fmtDate(r.tanggal)}</td>
+    <td><span class="${r.tipe==='KSI'?'tag-ksi':'tag-gab'}">${r.tipe}</span></td>
+    <td>${r.unit||'-'}</td>
+    <td>${r.mekanik||'-'}</td>
+    <td>${r.namaBarang}</td>
+    <td>${r.jumlah}</td>
+    <td>${r.satuan}</td>
+    <td>${rp(r.harga)}</td>
+    <td>${rp(r.jumlah*r.harga)}</td>
+    <td>${r.statusBekas||'-'}</td>
+  </tr>`).join('');
+}
+
+function exportLaporanExcel() {
+  const rows = getFilteredLaporan();
+  if (!rows.length) return alert('Tidak ada data untuk di-export!');
+  const data = rows.map((r,i) => ({
+    No: i+1, Tanggal: r.tanggal, Tipe: r.tipe,
+    'Kode Unit': r.unit||'', Mekanik: r.mekanik||'',
+    'Nama Barang': r.namaBarang, Jumlah: r.jumlah, Satuan: r.satuan,
+    'Harga Satuan': r.harga, Total: r.jumlah * r.harga,
+    'Status Bekas': r.statusBekas||'', Keterangan: r.ket||''
+  }));
+  exportToFile(data, `Laporan_${today()}.xlsx`);
+}
+
+// ====== WA MODAL SYSTEM ======
+let _waMode = 'gabung'; // gabung | pisah
+let _waContext = 'laporan'; // laporan | nota
+
+function openWAModal(ctx) {
+  _waContext = ctx;
+  _waMode = 'gabung';
+  document.getElementById('wa-mode-gabung').classList.add('active');
+  document.getElementById('wa-mode-pisah').classList.remove('active');
+  document.getElementById('wa-tgl').value = today();
+  document.getElementById('wa-thn').value = new Date().getFullYear();
+  document.getElementById('wa-periode').value = 'harian';
+  toggleWAPeriode();
+  refreshWAUnits();
+  document.getElementById('wa-modal').classList.add('open');
+}
+
+function closeWAModal() {
+  document.getElementById('wa-modal').classList.remove('open');
+}
+
+function setWAMode(mode) {
+  _waMode = mode;
+  document.getElementById('wa-mode-gabung').classList.toggle('active', mode==='gabung');
+  document.getElementById('wa-mode-pisah').classList.toggle('active', mode==='pisah');
+  updateWAPreviewInfo();
+}
+
+function toggleWAPeriode() {
+  const p = document.getElementById('wa-periode').value;
+  document.getElementById('wa-tgl-wrap').style.display = p==='harian' ? '' : 'none';
+  document.getElementById('wa-bln-wrap').style.display = p==='bulanan' ? '' : 'none';
+  document.getElementById('wa-thn-wrap').style.display = p==='bulanan' ? '' : 'none';
+  document.getElementById('wa-dari-wrap').style.display = p==='custom' ? '' : 'none';
+  document.getElementById('wa-sampai-wrap').style.display = p==='custom' ? '' : 'none';
+  refreshWAUnits();
+}
+
+function getWAFilteredRows(unitFilter) {
+  const tipe = document.getElementById('wa-tipe').value;
+  const periode = document.getElementById('wa-periode').value;
+  const tgl = document.getElementById('wa-tgl').value;
+  const bln = document.getElementById('wa-bln').value;
+  const thn = document.getElementById('wa-thn').value;
+  const dari = document.getElementById('wa-dari').value;
+  const sampai = document.getElementById('wa-sampai').value;
+
+  const rows = [];
+  db.keluar.forEach(trx => {
+    if (tipe && trx.tipe !== tipe) return;
+    if (unitFilter && unitFilter !== '__semua__' && (trx.unit||'').toUpperCase() !== unitFilter.toUpperCase()) return;
+    if (periode === 'harian' && tgl && trx.tanggal !== tgl) return;
+    if (periode === 'bulanan') {
+      if (bln && !trx.tanggal.includes('-'+bln+'-')) return;
+      if (thn && !trx.tanggal.startsWith(thn)) return;
+    }
+    if (periode === 'custom') {
+      if (dari && trx.tanggal < dari) return;
+      if (sampai && trx.tanggal > sampai) return;
+    }
+    trx.items.forEach(item => {
+      rows.push({...item, tanggal: trx.tanggal, tipe: trx.tipe, unit: trx.unit||'-', mekanik: trx.mekanik||'-', ket: trx.ket||''});
+    });
+  });
+  return rows;
+}
+
+function refreshWAUnits() {
+  // Kumpulkan semua unit unik sesuai filter tipe+periode
+  const tipe = document.getElementById('wa-tipe').value;
+  const unitSet = {};
+  db.keluar.forEach(trx => {
+    if (tipe && trx.tipe !== tipe) return;
+    const u = (trx.unit||'(tanpa unit)').toUpperCase();
+    if (!unitSet[u]) unitSet[u] = { count: 0, total: 0 };
+    trx.items.forEach(item => {
+      unitSet[u].count++;
+      unitSet[u].total += item.jumlah * item.harga;
+    });
+  });
+
+  const units = Object.keys(unitSet).sort();
+  const container = document.getElementById('wa-unit-list');
+
+  if (!units.length) {
+    container.innerHTML = '<div style="color:var(--muted);padding:10px;text-align:center">Tidak ada unit ditemukan</div>';
+    return;
+  }
+
+  // Tambahkan opsi "Semua Unit" di paling atas
+  container.innerHTML = `
+    <div class="wa-unit-item" onclick="this.querySelector('input').click()">
+      <input type="checkbox" id="wa-chk-__semua__" value="__semua__" onchange="waToggleAll(this)">
+      <label for="wa-chk-__semua__"><strong>📦 Semua Unit</strong></label>
+    </div>
+  ` + units.map(u => `
+    <div class="wa-unit-item" onclick="this.querySelector('input').click()">
+      <input type="checkbox" class="wa-unit-chk" id="wa-chk-${u}" value="${u}" onchange="updateWAPreviewInfo()">
+      <label for="wa-chk-${u}">${u}</label>
+      <span class="wa-unit-count">${unitSet[u].count} item</span>
+    </div>
+  `).join('');
+  updateWAPreviewInfo();
+}
+
+function waToggleAll(cb) {
+  const all = cb.checked;
+  document.querySelectorAll('.wa-unit-chk').forEach(c => c.checked = all);
+  updateWAPreviewInfo();
+}
+
+function waSelectAll(val) {
+  document.querySelectorAll('.wa-unit-chk, #wa-chk-__semua__').forEach(c => c.checked = val);
+  updateWAPreviewInfo();
+}
+
+function getSelectedWAUnits() {
+  const allCb = document.getElementById('wa-chk-__semua__');
+  if (allCb && allCb.checked) return ['__semua__'];
+  return Array.from(document.querySelectorAll('.wa-unit-chk:checked')).map(c => c.value);
+}
+
+function updateWAPreviewInfo() {
+  const selected = getSelectedWAUnits();
+  const info = document.getElementById('wa-preview-info');
+  if (!selected.length) { info.textContent = '⚠️ Belum ada unit dipilih'; return; }
+  const label = selected.includes('__semua__') ? 'Semua Unit' : selected.join(', ');
+  const modeLabel = _waMode === 'gabung' ? '1 pesan gabungan' : `${selected.includes('__semua__') ? 'semua' : selected.length} pesan terpisah`;
+  info.innerHTML = `✅ Unit dipilih: <strong>${label}</strong> — Mode: <strong>${modeLabel}</strong>`;
+}
+
+function buildWAMessage(unitFilter, label) {
+  const rows = getWAFilteredRows(unitFilter);
+  if (!rows.length) return null;
+  const tipe = document.getElementById('wa-tipe').value || 'SEMUA';
+  const periode = document.getElementById('wa-periode').value;
+  let periodeLabel = '';
+  if (periode === 'harian') periodeLabel = `📅 ${fmtDate(document.getElementById('wa-tgl').value)}`;
+  else if (periode === 'bulanan') periodeLabel = `📅 ${document.getElementById('wa-bln').value}/${document.getElementById('wa-thn').value}`;
+  else if (periode === 'custom') periodeLabel = `📅 ${fmtDate(document.getElementById('wa-dari').value)} s/d ${fmtDate(document.getElementById('wa-sampai').value)}`;
+  else periodeLabel = '📅 Semua Periode';
+
+  const total = rows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+
+  // Kelompokkan per unit jika semua unit
+  let msg = '';
+  if (_waContext === 'nota') {
+    msg += `╔══════════════════════╗\n`;
+    msg += `║   *NOTA PENGELUARAN*   ║\n`;
+    msg += `╚══════════════════════╝\n`;
+  } else {
+    msg += `*📊 LAPORAN GUDANG*\n`;
+  }
+  msg += `Tipe  : *${tipe}*\n`;
+  msg += `Unit  : *${label}*\n`;
+  msg += `${periodeLabel}\n`;
+  msg += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+
+  // Kelompok per unit
+  const byUnit = {};
+  rows.forEach(r => {
+    const u = r.unit || '-';
+    if (!byUnit[u]) byUnit[u] = [];
+    byUnit[u].push(r);
+  });
+
+  Object.keys(byUnit).sort().forEach(u => {
+    const uRows = byUnit[u];
+    const uTotal = uRows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+    if (Object.keys(byUnit).length > 1) msg += `\n🔧 *Unit: ${u}*\n`;
+    uRows.forEach((r,i) => {
+      msg += `${i+1}. ${r.namaBarang}\n`;
+      msg += `   ${r.jumlah} ${r.satuan} × ${rp(r.harga)} = *${rp(r.jumlah*r.harga)}*\n`;
+    });
+    if (Object.keys(byUnit).length > 1) msg += `   Subtotal: *${rp(uTotal)}*\n`;
+  });
+
+  msg += `\n━━━━━━━━━━━━━━━━━━━━━━\n`;
+  msg += `Total Item : ${rows.length}\n`;
+  msg += `*TOTAL     : ${rp(total)}*\n`;
+  msg += `━━━━━━━━━━━━━━━━━━━━━━`;
+  return msg;
+}
+
+function doKirimWA() {
+  const selected = getSelectedWAUnits();
+  if (!selected.length) return alert('Pilih minimal 1 unit!');
+
+  if (_waMode === 'gabung' || selected.includes('__semua__')) {
+    // Gabung semua jadi 1 pesan
+    const label = selected.includes('__semua__') ? 'SEMUA UNIT' : selected.join(', ');
+    const unitFilter = selected.includes('__semua__') ? '__semua__' : null;
+
+    let rows = [];
+    if (unitFilter === '__semua__') {
+      rows = getWAFilteredRows('__semua__');
+    } else {
+      selected.forEach(u => rows = rows.concat(getWAFilteredRows(u)));
+    }
+
+    if (!rows.length) return alert('Tidak ada data untuk unit dan periode yang dipilih!');
+
+    // Bangun pesan gabungan
+    const tipe = document.getElementById('wa-tipe').value || 'SEMUA';
+    const periode = document.getElementById('wa-periode').value;
+    let periodeLabel = '';
+    if (periode === 'harian') periodeLabel = '📅 ' + fmtDate(document.getElementById('wa-tgl').value);
+    else if (periode === 'bulanan') periodeLabel = '📅 ' + document.getElementById('wa-bln').value + '/' + document.getElementById('wa-thn').value;
+    else if (periode === 'custom') periodeLabel = '📅 ' + fmtDate(document.getElementById('wa-dari').value) + ' s/d ' + fmtDate(document.getElementById('wa-sampai').value);
+    else periodeLabel = '📅 Semua Periode';
+
+    const total = rows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+    let msg = _waContext === 'nota' ? '╔══════════════════════╗\n║   *NOTA PENGELUARAN*   ║\n╚══════════════════════╝\n'
+                                    : '*📊 LAPORAN GUDANG*\n';
+    msg += 'Tipe  : *' + tipe + '*\n';
+    msg += 'Unit  : *' + label + '*\n';
+    msg += periodeLabel + '\n';
+    msg += '━━━━━━━━━━━━━━━━━━━━━━\n';
+
+    // per unit
+    const byUnit = {};
+    rows.forEach(r => { const u = r.unit||'-'; if(!byUnit[u]) byUnit[u]=[]; byUnit[u].push(r); });
+    Object.keys(byUnit).sort().forEach(u => {
+      const uRows = byUnit[u];
+      const uTotal = uRows.reduce((a,b)=>a+b.jumlah*b.harga,0);
+      msg += '\n🔧 *Unit: ' + u + '*\n';
+      uRows.forEach((r,i) => {
+        msg += (i+1) + '. ' + r.namaBarang + '\n';
+        msg += '   ' + r.jumlah + ' ' + r.satuan + ' × ' + rp(r.harga) + ' = *' + rp(r.jumlah*r.harga) + '*\n';
+      });
+      msg += '   Subtotal: *' + rp(uTotal) + '*\n';
+    });
+    msg += '\n━━━━━━━━━━━━━━━━━━━━━━\n';
+    msg += 'Total Item : ' + rows.length + '\n';
+    msg += '*TOTAL     : ' + rp(total) + '*';
+
+    closeWAModal();
+    window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+
+  } else {
+    // Pisah per unit — buka satu per satu dengan delay
+    const units = selected.filter(u => u !== '__semua__');
+    if (units.length === 0) return alert('Tidak ada unit dipilih!');
+
+    let idx = 0;
+    function kirimNext() {
+      if (idx >= units.length) { closeWAModal(); return; }
+      const u = units[idx];
+      const rows = getWAFilteredRows(u);
+      if (!rows.length) { idx++; kirimNext(); return; }
+
+      const tipe = document.getElementById('wa-tipe').value || 'SEMUA';
+      const periode = document.getElementById('wa-periode').value;
+      let periodeLabel = '';
+      if (periode === 'harian') periodeLabel = '📅 ' + fmtDate(document.getElementById('wa-tgl').value);
+      else if (periode === 'bulanan') periodeLabel = '📅 ' + document.getElementById('wa-bln').value + '/' + document.getElementById('wa-thn').value;
+      else periodeLabel = '📅 Semua Periode';
+
+      const total = rows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+      let msg = _waContext === 'nota' ? '╔══════════════════════╗\n║   *NOTA PENGELUARAN*   ║\n╚══════════════════════╝\n'
+                                      : '*📊 LAPORAN GUDANG*\n';
+      msg += 'Tipe  : *' + tipe + '*\n';
+      msg += 'Unit  : *' + u + '*\n';
+      msg += periodeLabel + '\n';
+      msg += '━━━━━━━━━━━━━━━━━━━━━━\n';
+      rows.forEach((r,i) => {
+        msg += (i+1) + '. ' + r.namaBarang + '\n';
+        msg += '   ' + r.jumlah + ' ' + r.satuan + ' × ' + rp(r.harga) + ' = *' + rp(r.jumlah*r.harga) + '*\n';
+      });
+      msg += '━━━━━━━━━━━━━━━━━━━━━━\n';
+      msg += '*TOTAL: ' + rp(total) + '*';
+
+      window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+      idx++;
+      setTimeout(kirimNext, 800);
+    }
+    closeWAModal();
+    kirimNext();
+  }
+}
+
+function kirimLaporanWA() { openWAModal('laporan'); }
+
+// ================= NOTA =================
+function toggleNotaDate() {
+  const mode = document.getElementById('nota-mode').value;
+  document.getElementById('nota-tgl-wrap').style.display = mode === 'harian' ? '' : 'none';
+  document.getElementById('nota-bln-wrap').style.display = mode === 'bulanan' ? '' : 'none';
+  document.getElementById('nota-thn-wrap').style.display = mode === 'bulanan' ? '' : 'none';
+}
+
+let _notaRows = [];
+
+function generateNota() {
+  const tipe = document.getElementById('nota-tipe').value;
+  const unit = document.getElementById('nota-unit').value.trim().toLowerCase();
+  const mode = document.getElementById('nota-mode').value;
+  const tgl = document.getElementById('nota-tgl').value;
+  const bln = document.getElementById('nota-bln').value;
+  const thn = document.getElementById('nota-thn').value;
+
+  _notaRows = [];
+  db.keluar.forEach(trx => {
+    if (tipe && trx.tipe !== tipe) return;
+    if (unit && !(trx.unit||'').toLowerCase().includes(unit)) return;
+    if (mode === 'harian' && tgl && trx.tanggal !== tgl) return;
+    if (mode === 'bulanan') {
+      if (bln && !trx.tanggal.includes(`-${bln}-`)) return;
+      if (thn && !trx.tanggal.startsWith(thn)) return;
+    }
+    trx.items.forEach(item => {
+      _notaRows.push({ ...item, tanggal: trx.tanggal, tipe: trx.tipe, unit: trx.unit||'-', mekanik: trx.mekanik||'-', ket: trx.ket||'' });
+    });
+  });
+
+  if (!_notaRows.length) {
+    document.getElementById('nota-preview').textContent = 'Tidak ada data untuk filter yang dipilih.';
+    return;
+  }
+
+  const totalHarga = _notaRows.reduce((a,b) => a + b.jumlah * b.harga, 0);
+  const namaPerusahaan = 'WMS GUDANG V1';
+  const periodeTxt = mode === 'harian' ? `Tanggal: ${fmtDate(tgl)}` : `Periode: ${bln}/${thn}`;
+  const tipeTxt = tipe || 'SEMUA';
+  const unitTxt = unit ? unit.toUpperCase() : 'SEMUA UNIT';
+
+  let nota = '';
+  nota += `╔══════════════════════════════════╗\n`;
+  nota += `║       ${namaPerusahaan.padEnd(26)}║\n`;
+  nota += `║           NOTA PENGELUARAN       ║\n`;
+  nota += `╚══════════════════════════════════╝\n`;
+  nota += `Tipe  : ${tipeTxt}\n`;
+  nota += `Unit  : ${unitTxt}\n`;
+  nota += `${periodeTxt}\n`;
+  nota += `Cetak : ${today()}\n`;
+  nota += `──────────────────────────────────\n`;
+  nota += `No  Barang                  Qty  Total\n`;
+  nota += `──────────────────────────────────\n`;
+  _notaRows.forEach((r,i) => {
+    const no = String(i+1).padEnd(3);
+    const nm = r.namaBarang.substring(0,20).padEnd(21);
+    const qty = String(r.jumlah).padStart(4);
+    const tot = rp(r.jumlah*r.harga).padStart(12);
+    nota += `${no} ${nm} ${qty} ${tot}\n`;
+  });
+  nota += `──────────────────────────────────\n`;
+  nota += `TOTAL ITEM  : ${_notaRows.length}\n`;
+  nota += `TOTAL NILAI : ${rp(totalHarga)}\n`;
+  nota += `══════════════════════════════════\n`;
+  nota += `       Tanda Tangan Penerima\n\n\n`;
+  nota += `       _______________________\n`;
+
+  document.getElementById('nota-preview').textContent = nota;
+}
+
+function exportNotaExcel() {
+  if (!_notaRows.length) return alert('Generate nota terlebih dahulu!');
+  const data = _notaRows.map((r,i) => ({
+    No: i+1, Tanggal: r.tanggal, Tipe: r.tipe,
+    Unit: r.unit, Mekanik: r.mekanik,
+    'Nama Barang': r.namaBarang, Jumlah: r.jumlah, Satuan: r.satuan,
+    Harga: r.harga, Total: r.jumlah * r.harga,
+    'Status Bekas': r.statusBekas||'', Keterangan: r.ket
+  }));
+  exportToFile(data, `Nota_${today()}.xlsx`);
+}
+
+function kirimNotaWA() { openWAModal('nota'); }
+
+
+
+// ====== LOGIN & ROLE SYSTEM ======
+const USERS = {
+  'admin':   { pass: 'admin123', role: 'admin',   label: '👑 Admin' },
+  'anggota': { pass: '1234',     role: 'anggota',  label: '👤 Anggota' },
+};
+
+let _currentUser = null;
+let _currentRole = null;
+
+function doLogin() {
+  const user = document.getElementById('login-user').value.trim().toLowerCase();
+  const pass = document.getElementById('login-pass').value;
+  const err = document.getElementById('login-error');
+
+  if (USERS[user] && USERS[user].pass === pass) {
+    _currentUser = user;
+    _currentRole = USERS[user].role;
+    document.getElementById('login-overlay').style.display = 'none';
+    err.style.display = 'none';
+
+    // Set role class ke body
+    if (_currentRole === 'admin') {
+      document.body.classList.add('is-admin');
+    } else {
+      document.body.classList.remove('is-admin');
+    }
+
+    // Tampilkan badge user
+    document.getElementById('user-badge').innerHTML =
+      `<span class="role-badge role-${_currentRole}">${USERS[user].label} ${user}</span>`;
+
+    // Simpan session
+    sessionStorage.setItem('wms_user', user);
+    sessionStorage.setItem('wms_role', _currentRole);
+
+    showToast('✅ Selamat datang, ' + user + '!');
+  } else {
+    err.style.display = 'block';
+    document.getElementById('login-pass').value = '';
+  }
+}
+
+function doLogout() {
+  if (!confirm('Yakin mau keluar?')) return;
+  _currentUser = null;
+  _currentRole = null;
+  document.body.classList.remove('is-admin');
+  sessionStorage.removeItem('wms_user');
+  sessionStorage.removeItem('wms_role');
+  document.getElementById('login-user').value = '';
+  document.getElementById('login-pass').value = '';
+  document.getElementById('login-overlay').style.display = 'flex';
+}
+
+function checkSession() {
+  const u = sessionStorage.getItem('wms_user');
+  const r = sessionStorage.getItem('wms_role');
+  if (u && r && USERS[u]) {
+    _currentUser = u; _currentRole = r;
+    document.getElementById('login-overlay').style.display = 'none';
+    if (r === 'admin') document.body.classList.add('is-admin');
+    document.getElementById('user-badge').innerHTML =
+      `<span class="role-badge role-${r}">${USERS[u].label} ${u}</span>`;
+  }
+}
+
+// Enter key untuk login
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Enter' && document.getElementById('login-overlay').style.display !== 'none') {
+    doLogin();
+  }
+});
+
+// ====== AUTO BACKUP KE FIREBASE HISTORY ======
+function autoBackupToCloud() {
+  if (!_currentUser || !_firebaseReady || !fireDB) return;
+  const now = new Date();
+  const key = now.toISOString().replace(/[:.]/g, '-').slice(0,19);
+  const payload = {
+    timestamp: now.toLocaleString('id-ID'),
+    by: _currentUser,
+    master: db.master,
+    masuk: db.masuk,
+    keluar: db.keluar,
+  };
+  fireDB.ref('wms/history/' + key).set(payload);
+  // Bersihkan history lama, simpan 10 terbaru
+  fireDB.ref('wms/history').once('value').then(snap => {
+    const keys = Object.keys(snap.val() || {}).sort();
+    if (keys.length > 10) {
+      keys.slice(0, keys.length - 10).forEach(k => {
+        fireDB.ref('wms/history/' + k).remove();
+      });
+    }
+  });
+}
+
+
+
+// ====== KELOLA AKUN ======
+// Load akun dari localStorage (merge dengan default)
+function loadUsers() {
+  const saved = localStorage.getItem('wms_users');
+  if (saved) {
+    const parsed = JSON.parse(saved);
+    Object.assign(USERS, parsed);
+  }
+}
+
+function saveUsers() {
+  localStorage.setItem('wms_users', JSON.stringify(USERS));
+  // Sync akun ke Firebase juga
+  cloudSet('wms/users', USERS);
+}
+
+function saveAkun() {
+  const username = document.getElementById('akun-user').value.trim().toLowerCase();
+  const pass = document.getElementById('akun-pass').value;
+  const role = document.getElementById('akun-role').value;
+  const label = document.getElementById('akun-label').value.trim();
+  const editKey = document.getElementById('akun-edit-key').value;
+
+  if (!username) return showToast('⛔ Username wajib diisi!', true);
+  if (!pass || pass.length < 4) return showToast('⛔ Password minimal 4 karakter!', true);
+  if (!/^[a-z0-9_]+$/.test(username)) return showToast('⛔ Username hanya huruf kecil, angka, underscore!', true);
+
+  const icon = role === 'admin' ? '👑' : '👤';
+  USERS[username] = {
+    pass: pass,
+    role: role,
+    label: label || (icon + ' ' + username)
+  };
+
+  saveUsers();
+  resetAkunForm();
+  renderAkunTable();
+  showToast('✅ Akun ' + username + ' berhasil disimpan!');
+}
+
+function resetAkunForm() {
+  document.getElementById('akun-user').value = '';
+  document.getElementById('akun-pass').value = '';
+  document.getElementById('akun-role').value = 'anggota';
+  document.getElementById('akun-label').value = '';
+  document.getElementById('akun-edit-key').value = '';
+}
+
+function editAkun(username) {
+  const u = USERS[username];
+  if (!u) return;
+  document.getElementById('akun-user').value = username;
+  document.getElementById('akun-pass').value = u.pass;
+  document.getElementById('akun-role').value = u.role;
+  document.getElementById('akun-label').value = u.label || '';
+  document.getElementById('akun-edit-key').value = username;
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function deleteAkun(username) {
+  if (username === 'admin') return showToast('⛔ Akun admin tidak bisa dihapus!', true);
+  if (username === _currentUser) return showToast('⛔ Tidak bisa hapus akun yang sedang login!', true);
+  // Cek minimal 1 admin
+  const adminCount = Object.values(USERS).filter(u => u.role === 'admin').length;
+  if (USERS[username].role === 'admin' && adminCount <= 1) {
+    return showToast('⛔ Minimal harus ada 1 Admin!', true);
+  }
+  if (!confirm('Hapus akun ' + username + '?')) return;
+  delete USERS[username];
+  saveUsers();
+  renderAkunTable();
+  showToast('🗑️ Akun ' + username + ' dihapus.');
+}
+
+function gantiPassword() {
+  const lama = document.getElementById('cp-lama').value;
+  const baru = document.getElementById('cp-baru').value;
+  const konfirm = document.getElementById('cp-konfirm').value;
+
+  if (!_currentUser) return;
+  if (USERS[_currentUser].pass !== lama) return showToast('⛔ Password lama salah!', true);
+  if (baru.length < 4) return showToast('⛔ Password baru minimal 4 karakter!', true);
+  if (baru !== konfirm) return showToast('⛔ Konfirmasi password tidak cocok!', true);
+
+  USERS[_currentUser].pass = baru;
+  saveUsers();
+  document.getElementById('cp-lama').value = '';
+  document.getElementById('cp-baru').value = '';
+  document.getElementById('cp-konfirm').value = '';
+  showToast('✅ Password berhasil diubah!');
+}
+
+function renderAkunTable() {
+  const tbody = document.getElementById('akun-tbody');
+  if (!tbody) return;
+  const entries = Object.entries(USERS);
+  tbody.innerHTML = entries.map(([username, u], i) => `
+    <tr>
+      <td>${i+1}</td>
+      <td><strong>${username}</strong></td>
+      <td>${u.label || '-'}</td>
+      <td><span class="role-badge role-${u.role}">${u.role === 'admin' ? '👑 Admin' : '👤 Anggota'}</span></td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-ghost btn-sm" onclick="editAkun('${username}')">✏️</button>
+        ${username !== 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteAkun('${username}')">🗑️</button>` : '<span style="color:var(--muted);font-size:11px">terlindungi</span>'}
+      </td>
+    </tr>
+  `).join('');
+}
+
+// Load akun dari Firebase saat startup
+function loadUsersFromCloud() {
+  if (!_firebaseReady || !fireDB) return;
+  fireDB.ref('wms/users').once('value').then(snap => {
+    const val = snap.val();
+    if (val) {
+      Object.assign(USERS, val);
+      saveUsers();
+    }
+  });
+}
+
+// Proteksi fungsi admin
+function requireAdmin(fn) {
+  if (_currentRole !== 'admin') {
+    showToast('⛔ Hanya Admin yang bisa melakukan ini!', true);
+    return false;
+  }
+  return fn();
+}
+
+// ====== BACKUP & RESTORE ======
+function updateBackupBar() {
+  const el = (id, val) => { const e = document.getElementById(id); if(e) e.textContent = val; };
+  el('bb-master', db.master.length);
+  el('bb-masuk', db.masuk.length);
+  el('bb-keluar', db.keluar.length);
+  const last = localStorage.getItem('wms_last_backup');
+  el('bb-lastbackup', last || 'Belum pernah');
+}
+
+function showToast(msg, isError) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (isError ? ' error' : '');
+  setTimeout(() => t.className = 'toast', 2800);
+}
+
+function backupData() {
+  const payload = {
+    _version: 1,
+    _exported: new Date().toLocaleString('id-ID'),
+    _app: 'WMS Gudang V1',
+    master: db.master,
+    masuk: db.masuk,
+    keluar: db.keluar,
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const blob = new Blob([json], {type: 'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const tgl = today().replace(/-/g,'');
+  a.href = url; a.download = 'WMS_Backup_' + tgl + '.json';
+  document.body.appendChild(a); a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  const now = new Date().toLocaleString('id-ID');
+  localStorage.setItem('wms_last_backup', now);
+  updateBackupBar();
+  showToast('✅ Backup berhasil disimpan!');
+}
+
+function restoreData(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!data.master || !data.masuk || !data.keluar) {
+        showToast('❌ File backup tidak valid!', true); return;
+      }
+      const total = data.master.length + data.masuk.length + data.keluar.length;
+      if (!confirm('Restore akan MENGGANTI semua data saat ini dengan data dari backup.\n\nBackup berisi:\n- Master: ' + data.master.length + ' item\n- Barang Masuk: ' + data.masuk.length + ' transaksi\n- Barang Keluar: ' + data.keluar.length + ' transaksi\n\nLanjutkan?')) return;
+      db.master = data.master;
+      db.masuk = data.masuk;
+      db.keluar = data.keluar;
+      saveDB();
+      updateBackupBar();
+      renderMasterStats(); renderMasterTable();
+      renderMasukTable(); renderKeluarTable();
+      showToast('✅ Restore berhasil! ' + total + ' data dimuat.');
+    } catch(err) {
+      showToast('❌ Gagal membaca file backup!', true);
+    }
+  };
+  reader.readAsText(file);
+  event.target.value = '';
+}
+
+function resetAllData() {
+  if (!confirm('⚠️ PERHATIAN!\nSemua data akan dihapus permanen.\n\nPastikan sudah backup terlebih dahulu!\n\nYakin reset semua data?')) return;
+  if (!confirm('Konfirmasi sekali lagi — hapus SEMUA data gudang?')) return;
+  db.master = []; db.masuk = []; db.keluar = [];
+  saveDB(); updateBackupBar();
+  renderMasterStats(); renderMasterTable();
+  renderMasukTable(); renderKeluarTable();
+  showToast('🗑️ Semua data berhasil direset.');
+}
+
+// ================= INIT =================
+document.getElementById('bk-tanggal').value = today();
+document.getElementById('bm-tanggal').value = today();
+document.getElementById('nota-tgl').value = today();
+document.getElementById('lap-tahun').value = new Date().getFullYear();
+document.getElementById('nota-thn').value = new Date().getFullYear();
+
+initFirebase();
+loadUsers();
+loadUsersFromCloud();
+checkSession();
+renderMasterStats();
+renderMasterTable();
+populateBMSelect();
+renderItemRows();
+updateBackupBar();
+
+// ====== FIREBASE REALTIME LISTENER ======
+// Sinkronisasi data dari cloud ke semua perangkat
+cloudOn('wms/master', function(val) {
+  if (JSON.stringify(val) !== JSON.stringify(db.master)) {
+    db.master = val || [];
+    localStorage.setItem('wms_master', JSON.stringify(db.master));
+    renderMasterStats();
+    renderMasterTable();
+    populateBMSelect();
+    updateBackupBar();
+  }
+});
+cloudOn('wms/masuk', function(val) {
+  if (JSON.stringify(val) !== JSON.stringify(db.masuk)) {
+    db.masuk = val || [];
+    localStorage.setItem('wms_masuk', JSON.stringify(db.masuk));
+    renderMasukTable();
+    updateBackupBar();
+  }
+});
+cloudOn('wms/keluar', function(val) {
+  if (JSON.stringify(val) !== JSON.stringify(db.keluar)) {
+    db.keluar = val || [];
+    localStorage.setItem('wms_keluar', JSON.stringify(db.keluar));
+    renderKeluarTable();
+    updateBackupBar();
+  }
+});
+</script>
+</body>
+</html>
